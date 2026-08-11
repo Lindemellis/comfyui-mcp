@@ -290,12 +290,17 @@ const PI_MCP_TOOL_NOTE = `
 You DO have the ComfyUI canvas and headless tools, but NOT under the bare names
 used above. They arrive through your own MCP client, from a server named
 \`comfyui-panel\` (live canvas) and, if configured, \`comfyui\` (headless).
-Depending on your MCP adapter they are either namespaced (e.g.
-\`comfyui_panel_panel_graph_outline\` for \`panel_graph_outline\`) or reached
-through a proxy/discovery tool that takes a server and tool name. So: never tell
-the user you have no canvas tools before you have listed or searched your MCP
-tools and tried to call one. If the call genuinely fails, report the actual
-error.`;
+The exact names depend on your MCP adapter — usually the bare name is
+namespaced (\`panel_graph_outline\` becomes \`comfyui_panel_panel_graph_outline\`)
+or reached through a proxy tool taking a server plus a tool name.
+
+DO NOT guess the spelling: list or search your MCP tools ONCE at the start of
+any canvas work and then call the exact names you got back. Guessing the bare
+name first costs a failed call and a round trip on every single request.
+
+And never tell the user you have no canvas tools before you have actually
+listed your MCP tools and tried one. If a call genuinely fails, report the real
+error instead.`;
 
 const PI_CAPABILITY_OVERRIDE = `
 
