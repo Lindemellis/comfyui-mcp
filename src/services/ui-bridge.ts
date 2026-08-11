@@ -2492,6 +2492,17 @@ export class UiBridge {
     return this.conns.size > 0;
   }
 
+  /** The tab a caller means when it does not name one: the last one that spoke,
+   *  falling back to the only connected tab. An MCP client configured by hand
+   *  cannot know a tab id — it is minted per workflow tab and dies with it — so
+   *  `/current` on the panel MCP resolves through here instead of forcing the
+   *  user to copy an id out of the logs every time they switch workflows. */
+  currentTabId(): string | null {
+    if (this.lastActiveTabId && this.canReach(this.lastActiveTabId)) return this.lastActiveTabId;
+    const live = [...this.conns.keys()];
+    return live.length === 1 ? live[0] : null;
+  }
+
   /** Would a command bound to this EXACT tabId reach a live tab right now?
    *  (Exact id, an unambiguous prefix, or a live same-socket migration alias —
    *  the same acceptance `resolveTarget` uses, but as a boolean and never

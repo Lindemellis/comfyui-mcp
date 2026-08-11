@@ -64,7 +64,14 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
   });
 }
 
-/** Extract the tab id from the request URL path (`/<tabId>`). */
+/** The path a client uses when it cannot know a tab id. Tab ids are minted per
+ *  workflow tab and die with it, so anything configured by hand — an MCP client
+ *  in a static mcp.json, a curl — has no id to put in the URL. `/current`
+ *  resolves to whichever tab is live at request time. */
+export const CURRENT_TAB_PATH = "current";
+
+/** Extract the tab id from the request URL path (`/<tabId>`), or the
+ *  {@link CURRENT_TAB_PATH} sentinel, which the caller resolves. */
 function tabIdFromUrl(url: string | undefined): string | null {
   if (!url) return null;
   const path = url.split("?")[0].replace(/^\/+|\/+$/g, "");
@@ -139,7 +146,30 @@ export function startPanelMcpHttpServer(
           );
           return;
         }
-        const tabId = tabIdFromUrl(req.url);
+        let tabId = tabIdFromUrl(req.url);
+        if (tabId === CURRENT_TAB_PATH) {
+          // Resolve late, per request: the live tab changes as the user switches
+          // workflows, and a value captured at connect time would go stale
+          // silently — the tools would then drive a canvas nobody is looking at.
+          const current = bridge.currentTabId();
+          if (!current) {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                error: {
+                  code: -32000,
+                  message:
+                    "No current ComfyUI tab. Open a workflow tab with the panel connected, " +
+                    "or address a specific tab as /<tabId>.",
+                },
+                id: null,
+              }),
+            );
+            return;
+          }
+          tabId = current;
+        }
         if (!tabId) {
           res.writeHead(404, { "content-type": "application/json" }).end(
             JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Missing tab id in path (/<tabId>)." }, id: null }),
