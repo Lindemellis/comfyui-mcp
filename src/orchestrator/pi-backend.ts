@@ -56,6 +56,40 @@
 
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 
+/** Materialize ComfyUI image refs as files for pi's `@file` attachments.
+ *
+ *  pi takes attachments as paths on argv, not base64 in the payload, so the
+ *  bytes have to land on disk first. Returns the written paths; the caller
+ *  deletes them once the turn is done. */
+async function stageImagesForPi(
+  comfyuiUrl: string | undefined,
+  refs: Array<{ filename: string; subfolder?: string; type?: string }>,
+): Promise<string[]> {
+  if (!comfyuiUrl) return [];
+  const dir = mkdtempSync(join(tmpdir(), "comfyui-mcp-pi-"));
+  const out: string[] = [];
+  for (const ref of refs.slice(0, 4)) {
+    if (!ref?.filename) continue;
+    try {
+      const u = new URL("/view", comfyuiUrl);
+      u.searchParams.set("filename", ref.filename);
+      u.searchParams.set("type", ref.type || "input");
+      if (ref.subfolder) u.searchParams.set("subfolder", ref.subfolder);
+      const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 20 * 1024 * 1024) continue;
+      // Keep the real extension — pi infers the media type from it.
+      const path = join(dir, basename(ref.filename));
+      writeFileSync(path, buf);
+      out.push(path);
+    } catch {
+      // one unfetchable ref must not sink the turn
+    }
+  }
+  return out;
+}
+
 /** Does this pi install carry its own MCP client?
  *
  *  pi core has no MCP, which is why we hand it no servers — but the ecosystem
@@ -120,9 +154,9 @@ function spawnPi(
     : spawn(bin, args, opts);
 }
 import type { Readable, Writable } from "node:stream";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { errorText, promptText } from "./error-text.js";
 import { looksLikeAuthFailure, providerAuthRemedy, qualifySlashCommands } from "./cli-remedy.js";
@@ -300,6 +334,9 @@ export function parsePiModels(output: string): ModelChoice[] {
 export interface PiBackendDeps {
   /** Working directory for pi. */
   cwd?: string;
+  /** ComfyUI base URL — used to fetch image refs so they can be staged on disk
+   *  and attached with pi's `@file` form. Unset = attachments are skipped. */
+  comfyuiUrl?: string;
   /** Model for turns (passed via --model; accepts "provider/id"). Unset = pi's
    *  configured default provider/model. */
   model?: string;
@@ -456,8 +493,12 @@ export class PiBackend implements AgentBackend {
         `<system>\n${sysBlocks.join("\n\n")}\n</system>\n\n` +
         `The user's message follows.\n\n${text}`;
     }
-    // Image refs: no documented headless image input — the refs are already named
-    // in the turn text (vision=false tells the panel up front).
+    // Attachments ride argv as `@<path>` — pi's documented form (`pi [options]
+    // [@files...] [messages...]`), which works alongside a stdin prompt. Paths
+    // are short, so this cannot recreate the command-line limit the prompt hit.
+    const staged = turn.images?.length
+      ? await stageImagesForPi(this.deps.comfyuiUrl, turn.images)
+      : [];
 
     const bin = this.resolveBin();
     const resuming = !!this.piSessionId;
@@ -472,6 +513,7 @@ export class PiBackend implements AgentBackend {
       "json",
       ...(this.provider ? ["--provider", this.provider] : []),
       ...(this.model ? ["--model", this.model] : []),
+      ...staged.map((p) => `@${p}`),
     ];
 
     // A Stop can land while this turn is still starting up — see the antigravity
@@ -590,6 +632,17 @@ export class PiBackend implements AgentBackend {
       // child gone — the 'close' handler below yields the actual failure
     }
 
+    const cleanupStaged = () => {
+      for (const p of staged) {
+        try {
+          rmSync(dirname(p), { recursive: true, force: true });
+          break; // one temp dir holds them all
+        } catch {
+          // best effort — the OS reaps its temp dir eventually
+        }
+      }
+    };
+
     // LIVENESS heartbeat: a pi turn may run long tool calls with quiet stretches.
     const heartbeat = setInterval(() => {
       try {
@@ -638,6 +691,7 @@ export class PiBackend implements AgentBackend {
       if (settled) return;
       settled = true;
       clearInterval(heartbeat);
+      cleanupStaged();
       clearTimeout(ceiling);
       if (ceilingForce) clearTimeout(ceilingForce);
       if (exitFallback) clearTimeout(exitFallback);
@@ -713,6 +767,7 @@ export class PiBackend implements AgentBackend {
         // ABANDONED mid-turn (consumer dropped the generator without close()).
         settled = true;
         clearInterval(heartbeat);
+      cleanupStaged();
         clearTimeout(ceiling);
         if (ceilingForce) clearTimeout(ceilingForce);
         killProcessTree(child.pid);

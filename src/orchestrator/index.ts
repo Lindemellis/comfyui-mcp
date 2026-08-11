@@ -279,6 +279,24 @@ Never invent component types beyond: Text, Heading, Button, Row, Column, Card, D
 // none of those tools; without this override pi would attempt or hallucinate
 // panel_*/comfyui_* calls it cannot make (issue #491 codex P0a). This is appended
 // LAST so it overrides the claims above.
+// When pi DOES carry an MCP client, the panel prompt's tool names are still
+// wrong for it: token-efficient adapters (pi-mcp-adapter et al) expose one proxy
+// tool plus discovery rather than 91 individually-named ones, so a model that
+// scans its tool list for `panel_graph_outline` finds nothing and falls back to
+// the prompt's "no canvas tools, switch backends" script — while holding a
+// working connection. Tell it where the tools actually are.
+const PI_MCP_TOOL_NOTE = `
+
+You DO have the ComfyUI canvas and headless tools, but NOT under the bare names
+used above. They arrive through your own MCP client, from a server named
+\`comfyui-panel\` (live canvas) and, if configured, \`comfyui\` (headless).
+Depending on your MCP adapter they are either namespaced (e.g.
+\`comfyui_panel_panel_graph_outline\` for \`panel_graph_outline\`) or reached
+through a proxy/discovery tool that takes a server and tool name. So: never tell
+the user you have no canvas tools before you have listed or searched your MCP
+tools and tried to call one. If the call genuinely fails, report the actual
+error.`;
+
 const PI_CAPABILITY_OVERRIDE = `
 
 === IMPORTANT CAPABILITY OVERRIDE — READ THIS, IT SUPERSEDES THE ABOVE ===
@@ -2057,13 +2075,14 @@ export async function runPanelOrchestrator(): Promise<void> {
         cwd: comfyuiPath ?? process.cwd(),
         ...(piModel ? { model: piModel } : {}),
         ...(piProvider ? { provider: piProvider } : {}),
+        comfyuiUrl,
         systemAppend: sysAppend,
         // Only assert "you have no ComfyUI tools" when that is actually true.
         // A pi carrying its own MCP config (pi-mcp-adapter et al) reaches our
         // panel/comfyui servers on its own, and telling it otherwise is a claim
         // it can disprove with one call — which teaches it to distrust the rest
         // of the prompt.
-        ...(piHasOwnMcp() ? {} : { capabilityNote: PI_CAPABILITY_OVERRIDE }),
+        capabilityNote: piHasOwnMcp() ? PI_MCP_TOOL_NOTE : PI_CAPABILITY_OVERRIDE,
       });
     }
     if (backend === "grok") {

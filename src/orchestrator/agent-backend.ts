@@ -371,7 +371,7 @@ export const PI_CAPABILITIES: AgentCapabilities = {
   modelEnumeration: true, // `pi --list-models`
   slashCommands: false,
   hooks: false,
-  vision: false, // no documented headless image input
+  vision: true, // pi attaches images headlessly via `@file` argv, alongside a stdin prompt
   audio: false, // pi's JSON mode has no documented media input (#790)
   turnMarkers: true, // stampTurn() wraps each per-turn stream
 };
