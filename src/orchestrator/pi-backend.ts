@@ -565,7 +565,15 @@ export class PiBackend implements AgentBackend {
         if (!delta) return;
         const kind = typeof ame?.type === "string" ? ame.type : "";
         const thinking = /think|reason/i.test(kind);
-        if (!thinking) assistantText += delta;
+        // ALLOWLIST, not a denylist. pi streams tool-call ARGUMENTS as deltas too,
+        // and treating "not thinking" as "is prose" pasted their raw JSON into the
+        // reply — `{"server":"comfyui-panel","tool":"…"}` mid-sentence, on every
+        // tool call. The tool_execution_* events below already render those calls
+        // properly, so the argument deltas are both duplicate and unreadable.
+        // An absent type stays text: older pi builds omit it on plain deltas.
+        const isText = kind === "" || /^text/i.test(kind);
+        if (!isText && !thinking) return;
+        if (isText) assistantText += delta;
         if (!streamOpen) {
           streamOpen = true;
           push({ type: "stream_start", id: null });
