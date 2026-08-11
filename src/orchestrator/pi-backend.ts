@@ -119,7 +119,7 @@ function spawnPi(
     ? spawn(process.execPath, [bin, ...args], opts)
     : spawn(bin, args, opts);
 }
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -137,9 +137,9 @@ import {
   stampTurn,
 } from "./agent-backend.js";
 
-/** The per-turn child: stdin ignored (pi takes the prompt via argv), stdout +
- *  stderr piped. */
-type PiChild = ChildProcessByStdio<null, Readable, Readable>;
+/** The per-turn child: stdin carries the prompt (never argv — Windows caps a
+ *  command line at ~32K and argv is world-readable), stdout + stderr piped. */
+type PiChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
 function msgOf(err: unknown): string {
   return errorText(err);
@@ -461,13 +461,17 @@ export class PiBackend implements AgentBackend {
 
     const bin = this.resolveBin();
     const resuming = !!this.piSessionId;
+    // The prompt goes on STDIN, not argv. Two reasons, both load-bearing:
+    // Windows caps a command line at ~32K and the panel persona alone is 32K, so
+    // argv turned ordinary turns into a hard error; and an argv prompt is visible
+    // in the OS process list for the child's lifetime. `pi -p` (and `--mode json`)
+    // read the prompt from stdin when none is given positionally.
     const args = [
       ...(resuming ? ["--session", this.piSessionId as string] : []),
       "--mode",
       "json",
       ...(this.provider ? ["--provider", this.provider] : []),
       ...(this.model ? ["--model", this.model] : []),
-      text,
     ];
 
     // A Stop can land while this turn is still starting up — see the antigravity
@@ -479,21 +483,6 @@ export class PiBackend implements AgentBackend {
       this.idleInterruptExpiry = null;
     }
 
-    // Windows caps the whole command line at ~32K, and the prompt rides argv.
-    if (process.platform === "win32") {
-      const cmdLen = bin.length + args.reduce((n, a) => n + a.length + 3, 0);
-      if (cmdLen > 30_000) {
-        this.turnActive = false;
-        yield {
-          type: "error",
-          message:
-            `This message is too large for the pi CLI (${cmdLen} chars; Windows caps a command line at ~32K, and pi takes the prompt as an argument). ` +
-            "Send a shorter message, or start a fresh chat to drop replayed context.",
-        };
-        yield { type: "result", ok: false, subtype: "error" };
-        return;
-      }
-    }
 
     const queue: AgentEvent[] = [];
     let wake: (() => void) | null = null;
@@ -579,7 +568,7 @@ export class PiBackend implements AgentBackend {
       child = spawnPi(bin, args, {
         cwd,
         env: buildAgentSpawnEnv(), // strip ComfyUI tool secrets; pi's own provider keys pass through
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"], // stdin carries the prompt — see args above
         windowsHide: true,
         detached: process.platform !== "win32",
       }) as PiChild;
@@ -590,6 +579,16 @@ export class PiBackend implements AgentBackend {
       return;
     }
     this.child = child;
+
+    // Hand the prompt over and close stdin — pi reads to EOF, so leaving it open
+    // hangs the turn. A stdin EPIPE means the child already died; its exit path
+    // reports the real reason, so swallow it here rather than masking that.
+    try {
+      child.stdin.on("error", () => {});
+      child.stdin.end(text);
+    } catch {
+      // child gone — the 'close' handler below yields the actual failure
+    }
 
     // LIVENESS heartbeat: a pi turn may run long tool calls with quiet stretches.
     const heartbeat = setInterval(() => {
