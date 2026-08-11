@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { logger } from "../utils/logger.js";
+import { standingNotes } from "./standing-notes.js";
 import { errorText } from "./error-text.js";
 import type {
   AgentBackend,
@@ -420,6 +421,21 @@ export const RECOMMENDED_OPENROUTER_MODELS: readonly RecommendedModel[] = [
 
 function msgOf(err: unknown): string {
   return errorText(err);
+}
+
+/**
+ * The output reservation for one request.
+ *
+ * Capped rather than left to the endpoint: without it some models default to
+ * 65k, which both invites runaways and 402s on low prepaid balances (the
+ * request reserves credits for max_tokens).
+ *
+ * Read in TWO places — the request that sets it and the reader that reports
+ * hitting it — so it lives here rather than inline, or the number quoted in the
+ * truncation notice could drift from the number actually sent.
+ */
+function maxOutputTokens(): number {
+  return Number(process.env.COMFYUI_MCP_OLLAMA_MAX_TOKENS) || 8192;
 }
 
 /**
@@ -913,10 +929,7 @@ export class OllamaBackend implements AgentBackend {
                 tool_choice: "auto",
                 stream: true,
                 stream_options: { include_usage: true },
-                // Cap the output reservation: without it some models default to
-                // 65k, which both invites runaways and 402s on low prepaid
-                // balances (the request reserves credits for max_tokens).
-                max_tokens: Number(process.env.COMFYUI_MCP_OLLAMA_MAX_TOKENS) || 8192,
+                max_tokens: maxOutputTokens(),
                 // Pin temperature for tool precision — the project's recipe
                 // everywhere else (arena, GGUF validation, the Ollama tags'
                 // Modelfiles all run temp 0). Endpoints with no server-side
@@ -1058,6 +1071,12 @@ export class OllamaBackend implements AgentBackend {
     let content = "";
     let usage: Record<string, number> | undefined;
     let streamOpen = false;
+    // Why this is tracked at all: a reply cut off at max_tokens arrives as a
+    // perfectly well-formed stream that simply stops, so without reading
+    // finish_reason a half-finished sentence is handed over as a finished
+    // answer — and a thinking model burns the budget on reasoning before it
+    // writes a word, which is exactly when this fires.
+    let finishReason: string | null = null;
     const streamId = randomUUID();
     const partial = new Map<number, { id?: string; name: string; args: string }>();
     let buffer = "";
@@ -1082,6 +1101,7 @@ export class OllamaBackend implements AgentBackend {
               reasoning?: string | null;
               tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
             };
+            finish_reason?: string | null;
           }>;
           usage?: { prompt_tokens?: number; completion_tokens?: number };
           error?: { message?: string };
@@ -1092,6 +1112,7 @@ export class OllamaBackend implements AgentBackend {
           continue;
         }
         if (chunk.error?.message) throw new Error(`endpoint: ${chunk.error.message}`);
+        if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const delta = chunk.choices?.[0]?.delta;
         if (delta?.content) {
           if (!streamOpen) {
@@ -1124,6 +1145,21 @@ export class OllamaBackend implements AgentBackend {
         }
       }
     }
+    if (finishReason === "length") {
+      // Goes into `content`, not just the UI: the truncated turn is replayed as
+      // history, and a model reading back its own severed sentence with no
+      // marker treats it as something it chose to say.
+      const note =
+        `\n\n⚠️ Cut off at the output cap (finish_reason=length, max_tokens=${maxOutputTokens()}). ` +
+        `Raise COMFYUI_MCP_OLLAMA_MAX_TOKENS and ask again, or ask for a shorter answer.`;
+      if (!streamOpen) {
+        streamOpen = true;
+        yield { type: "stream_start", id: streamId };
+      }
+      content += note;
+      yield { type: "assistant_delta", text: note };
+      logger.warn(`[ollama-backend] reply truncated at max_tokens=${maxOutputTokens()} (finish_reason=length)`);
+    }
     if (streamOpen) yield { type: "stream_end" };
     const toolCalls: OllamaToolCall[] = [...partial.entries()]
       .sort((a, b) => a[0] - b[0])
@@ -1149,7 +1185,11 @@ export class OllamaBackend implements AgentBackend {
   protected systemPromptForSurface(): string {
     return (
       resolvePrompt("backend.ollama", ollamaSystemPrompt(this.toolModeDecision?.mode ?? "compact")) +
-      ollamaPanelRetraction(this.panelRouterAvailable())
+      ollamaPanelRetraction(this.panelRouterAvailable()) +
+      // This lane drops deps.systemAppend on purpose (see run()), so the
+      // operator's standing note has to be added here or it reaches every
+      // backend except this one.
+      standingNotes()
     );
   }
 

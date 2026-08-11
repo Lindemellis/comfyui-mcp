@@ -45,6 +45,8 @@ import { logger } from "../utils/logger.js";
  * tools/list, so it must not change), tagged with the category used by the
  * compact tool mode's list_tools manifest.
  */
+import { registerDanbooruTagTools } from "./danbooru-tags.js";
+
 const TOOL_GROUPS: ReadonlyArray<readonly [category: string, register: (server: McpServer) => void]> = [
   ["comfy-cli", registerComfyCliTools],
   ["workflows", registerWorkflowExecuteTools],
@@ -62,6 +64,7 @@ const TOOL_GROUPS: ReadonlyArray<readonly [category: string, register: (server: 
   ["workflow-authoring", registerWorkflowLibraryTools],
   ["server", registerProcessControlTools],
   ["images-assets", registerImageManagementTools],
+  ["images-assets", registerDanbooruTagTools],
   ["server", registerMemoryManagementTools],
   ["skills-config", registerDefaultsTools],
   // 0.50.0 slice 16 folded eight sibling generation tools into `generate_image`

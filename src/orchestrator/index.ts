@@ -111,6 +111,7 @@ import { CodexBackend } from "./codex-backend.js";
 import { GeminiBackend, GEMINI_DEFAULT_MODEL } from "./gemini-backend.js";
 import { AntigravityBackend } from "./antigravity-backend.js";
 import { PiBackend, piHasOwnMcp } from "./pi-backend.js";
+import { standingNotes } from "./standing-notes.js";
 import { GrokBackend, GROK_DEFAULT_MODEL } from "./grok-backend.js";
 import { OllamaBackend, OLLAMA_SYSTEM_PROMPT, type OllamaBackendDeps } from "./ollama-backend.js";
 import { ChatGptOAuthBackend, CHATGPT_DEFAULT_MODEL } from "./chatgpt-oauth-backend.js";
@@ -2041,7 +2042,7 @@ export async function runPanelOrchestrator(): Promise<void> {
     // branch below that returns a backend is handed makeHttpBackendMcpServers(),
     // which drops the `panel` entry on exactly this failure.
     const sysAppend =
-      systemAppendForBackend(backend) + panelToolsRetraction(backend, panelMcpHttp !== null);
+      systemAppendForBackend(backend) + panelToolsRetraction(backend, panelMcpHttp !== null) + standingNotes();
     try {
     if (backend === "codex") {
       return new CodexBackend({
@@ -2087,7 +2088,7 @@ export async function runPanelOrchestrator(): Promise<void> {
         // panel/comfyui servers on its own, and telling it otherwise is a claim
         // it can disprove with one call — which teaches it to distrust the rest
         // of the prompt.
-        capabilityNote: piHasOwnMcp() ? PI_MCP_TOOL_NOTE : PI_CAPABILITY_OVERRIDE,
+        capabilityNote: (piHasOwnMcp() ? PI_MCP_TOOL_NOTE : PI_CAPABILITY_OVERRIDE) + standingNotes(),
       });
     }
     if (backend === "grok") {

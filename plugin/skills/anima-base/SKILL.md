@@ -132,6 +132,18 @@ The base model supports 512²–1536². The pack recommends these to avoid disto
 
 ## Prompt Style
 
+> **Verify the tags before you write them.** The tag half of an Anima prompt is
+> Danbooru vocabulary, and the user has that vocabulary locally: read the
+> `danbooru-tags` skill and use its `danbooru_tags` tool to check each tag
+> exists, take the canonical name over an alias, drop deprecated ones, and pull
+> co-occurring tags for a character or outfit. A tag that is not in the booru
+> vocabulary was never trained.
+>
+> One conversion to remember: that tool speaks the booru convention
+> (`blue_hair`), and **Anima wants lowercase with spaces** (`blue hair`) — look
+> it up with underscores, write it with spaces. The natural-language half of the
+> prompt is unaffected; do not tag-ify it.
+
 Anima accepts **Danbooru tags + natural language together**. The pack's recommended formula:
 
 ```
