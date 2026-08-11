@@ -1,3 +1,4 @@
+import { piHasOwnMcp } from "./pi-backend.js";
 // Ready-banner text (#376) — extracted as a PURE builder so the connect handler
 // and the later "real model learned" correction render the SAME phrasing, and so
 // it is unit-testable.
@@ -35,7 +36,7 @@ export function readyBannerText(backend: string, label: string, customBaseUrl = 
       // present credential), never a proven-working one — a revoked key or a
       // spent quota only shows up on the first real turn, so don't promise more
       // than "we found a credential" (#491).
-      return `🟢 comfyui-mcp agent ready — ${label} via the pi CLI on your own provider credential (found on this machine; pi checks it on your first message). Note: pi has no ComfyUI tools (no MCP) — it works with its own coding tools on the local workspace, not the panel canvas. Ask away.`;
+      return `🟢 comfyui-mcp agent ready — ${label} via the pi CLI on your own provider credential (found on this machine; pi checks it on your first message).${piHasOwnMcp() ? "" : " Note: pi gets no ComfyUI tools from us (pi core has no MCP client) — it works with its own coding tools on the local workspace, not the panel canvas. Installing an MCP adapter for pi and pointing it at this orchestrator's panel MCP gives it the canvas tools."} Ask away.`;
     case "grok":
       return `🟢 comfyui-mcp agent ready — ${label} on your Grok (xAI) account. Ask away.`;
     case "ollama":

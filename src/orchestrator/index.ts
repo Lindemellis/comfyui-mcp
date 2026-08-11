@@ -110,7 +110,7 @@ import {
 import { CodexBackend } from "./codex-backend.js";
 import { GeminiBackend, GEMINI_DEFAULT_MODEL } from "./gemini-backend.js";
 import { AntigravityBackend } from "./antigravity-backend.js";
-import { PiBackend } from "./pi-backend.js";
+import { PiBackend, piHasOwnMcp } from "./pi-backend.js";
 import { GrokBackend, GROK_DEFAULT_MODEL } from "./grok-backend.js";
 import { OllamaBackend, OLLAMA_SYSTEM_PROMPT, type OllamaBackendDeps } from "./ollama-backend.js";
 import { ChatGptOAuthBackend, CHATGPT_DEFAULT_MODEL } from "./chatgpt-oauth-backend.js";
@@ -2058,7 +2058,12 @@ export async function runPanelOrchestrator(): Promise<void> {
         ...(piModel ? { model: piModel } : {}),
         ...(piProvider ? { provider: piProvider } : {}),
         systemAppend: sysAppend,
-        capabilityNote: PI_CAPABILITY_OVERRIDE,
+        // Only assert "you have no ComfyUI tools" when that is actually true.
+        // A pi carrying its own MCP config (pi-mcp-adapter et al) reaches our
+        // panel/comfyui servers on its own, and telling it otherwise is a claim
+        // it can disprove with one call — which teaches it to distrust the rest
+        // of the prompt.
+        ...(piHasOwnMcp() ? {} : { capabilityNote: PI_CAPABILITY_OVERRIDE }),
       });
     }
     if (backend === "grok") {

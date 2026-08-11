@@ -55,8 +55,72 @@
 //     an actionable provider/credential error.
 
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
+
+/** Does this pi install carry its own MCP client?
+ *
+ *  pi core has no MCP, which is why we hand it no servers — but the ecosystem
+ *  fills that gap (pi-mcp-adapter and friends), and a pi we spawn loads the
+ *  user's own pi config regardless of who started it. When such a config is
+ *  present the "you have no ComfyUI tools" override becomes a lie the model can
+ *  disprove by simply calling one, so detect it and stay quiet instead.
+ *
+ *  Config paths mirror the adapters' documented precedence. Presence of at least
+ *  one configured server is the signal; whether it connects is pi's business. */
+export function piHasOwnMcp(home = homedir()): boolean {
+  const candidates = [
+    join(home, ".pi", "agent", "mcp.json"),
+    join(home, ".config", "mcp", "mcp.json"),
+    join(home, ".agents", "mcp.json"),
+  ];
+  for (const path of candidates) {
+    try {
+      if (!existsSync(path)) continue;
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const servers = (parsed.mcpServers ?? parsed.servers) as Record<string, unknown> | unknown[] | undefined;
+      if (Array.isArray(servers) ? servers.length > 0 : servers && Object.keys(servers).length > 0) return true;
+    } catch {
+      // unreadable or malformed — treat as "no signal", never throw
+    }
+  }
+  return false;
+}
+
+/** The npm-global install's JS entry (`.../@earendil-works/pi-coding-agent/dist/cli.js`),
+ *  or null. Used when no native `pi` executable exists — see resolvePiBin. */
+function npmGlobalPiEntry(home: string): string | null {
+  const roots =
+    process.platform === "win32"
+      ? [join(process.env.APPDATA || join(home, "AppData", "Roaming"), "npm", "node_modules")]
+      : [
+          "/usr/local/lib/node_modules",
+          "/usr/lib/node_modules",
+          join(home, ".npm-global", "lib", "node_modules"),
+        ];
+  for (const root of roots) {
+    const entry = join(root, "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+    try {
+      if (existsSync(entry)) return entry;
+    } catch {
+      // unreadable root — skip
+    }
+  }
+  return null;
+}
+
+/** Spawn pi, whether `bin` is a native executable or the package's JS entry.
+ *  A `.js` entry runs under THIS Node — no shell, so the prompt in `args` is
+ *  never shell-quoted. */
+function spawnPi(
+  bin: string,
+  args: string[],
+  opts: Parameters<typeof spawn>[2],
+): ReturnType<typeof spawn> {
+  return bin.endsWith(".js")
+    ? spawn(process.execPath, [bin, ...args], opts)
+    : spawn(bin, args, opts);
+}
 import type { Readable } from "node:stream";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../utils/logger.js";
@@ -139,7 +203,9 @@ export function resolvePiBin(home: string = homedir()): string | null {
   // shell (the prompt is user data — shell-quoting it would be an injection
   // risk). The official installer ships a real `pi`/`pi.exe`; a .cmd-only install
   // reads as "not found" here with actionable guidance (same stance as agy).
-  const names = process.platform === "win32" ? ["pi.exe", "pi"] : ["pi"];
+  // Windows: only a real executable. The extensionless `pi` on PATH is npm's sh
+  // shim — matching it here is what produced "found, then cannot run it".
+  const names = process.platform === "win32" ? ["pi.exe"] : ["pi"];
   const sep = process.platform === "win32" ? ";" : ":";
   for (const dir of (process.env.PATH || "").split(sep).filter(Boolean)) {
     for (const name of names) {
@@ -151,6 +217,15 @@ export function resolvePiBin(home: string = homedir()): string | null {
       }
     }
   }
+  // An npm global install ships shims, not a binary: `pi` (a sh script), `pi.cmd`
+  // and `pi.ps1`. On Windows the extensionless `pi` matches the loop above but is
+  // not executable, so resolution "succeeds" and the spawn then fails — and npm
+  // IS the documented Windows install path, so that is not an edge case. Rather
+  // than spawn a `.cmd` (the CVE-2024-27980 shape this file avoids on purpose),
+  // fall through to the package's own JS entry and run it under this Node.
+  const npmEntry = npmGlobalPiEntry(home);
+  if (npmEntry) return npmEntry;
+
   const wellKnown =
     process.platform === "win32"
       ? [
@@ -501,7 +576,7 @@ export class PiBackend implements AgentBackend {
 
     let child: PiChild;
     try {
-      child = spawn(bin, args, {
+      child = spawnPi(bin, args, {
         cwd,
         env: buildAgentSpawnEnv(), // strip ComfyUI tool secrets; pi's own provider keys pass through
         stdio: ["ignore", "pipe", "pipe"],
@@ -687,7 +762,7 @@ export class PiBackend implements AgentBackend {
       let err = "";
       let child: PiChild;
       try {
-        child = spawn(bin, ["--list-models"], {
+        child = spawnPi(bin, ["--list-models"], {
           cwd: this.deps.cwd ?? process.cwd(),
           env: buildAgentSpawnEnv(),
           stdio: ["ignore", "pipe", "pipe"],
