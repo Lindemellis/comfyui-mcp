@@ -3185,6 +3185,31 @@ export async function runPanelOrchestrator(): Promise<void> {
             logger.info(`[panel-orchestrator] custom endpoint model → ${customModel} (first served)`);
           }
         }
+        // An endpoint's /models is not always the whole contract. Z.AI serves
+        // glm-4.5v / glm-4.6v — they answer, they see images, they call tools —
+        // while its catalog lists only the eight text models, so the picker
+        // could never offer the vision ones and the lane looked text-only.
+        // Names given here are merged in and marked, because a model the user
+        // named is a claim we are passing on, not one we verified.
+        if (backend === "custom") {
+          const extra = (process.env.COMFYUI_MCP_CUSTOM_EXTRA_MODELS ?? "")
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean);
+          if (extra.length) {
+            const discovered = new Map(list.map((m) => [m.value, m] as const));
+            list = [
+              ...extra.map(
+                (id) =>
+                  (discovered.get(id) ?? {
+                    value: id,
+                    displayName: `${id} +`,
+                  }) as unknown as ModelInfo,
+              ),
+              ...list.filter((m) => !extra.includes(m.value as string)),
+            ];
+          }
+        }
         // User-curated preferred models (panel Settings → set_config) pin to the
         // top of the ollama picker, ahead of the discovered catalog. Read fresh
         // on every probe; set_config evicts the cache so edits apply live.
@@ -3886,8 +3911,24 @@ export async function runPanelOrchestrator(): Promise<void> {
               // this greeting (#376), then the pre-init label. Remember what we
               // advertised so the onSession correction re-sends only on a real
               // mismatch.
+              // The override is per TAB, not per backend, so after a provider
+              // switch it can still name the PREVIOUS backend's model — and the
+              // greeting would then splice one backend's model into another
+              // backend's sentence. Reported live as
+              // "ready — dashscope/qwen3.7-plus on your Claude subscription",
+              // which describes a thing that does not exist. A model carrying a
+              // `provider/` prefix belongs to a multi-provider CLI or a custom
+              // endpoint and can never be the model behind a Claude/Codex/Grok
+              // subscription sentence, so it is not allowed to label one.
+              const override = manager.modelOverrideFor(agentKeyFor(panelTab));
+              const overrideFitsBackend =
+                !override ||
+                !override.includes("/") ||
+                !["claude", "chatgpt", "codex", "grok", "gemini", "antigravity", "copilot"].includes(
+                  backend,
+                );
               const bannerLabel =
-                manager.modelOverrideFor(agentKeyFor(panelTab)) ??
+                (overrideFitsBackend ? override : undefined) ??
                 resolvedModelByTab.get(panelTab) ??
                 agentLabel;
               advertisedBannerModel.set(panelTab, bannerLabel);
@@ -4547,6 +4588,28 @@ export async function runPanelOrchestrator(): Promise<void> {
         }
         const applied = await manager.setOptions(agentKeyFor(tabId), { model: nextModel, effort: nextEffort });
         bridge.push(optionsAckFrame(applied, meta), tabId);
+
+        // Correct the greeting HERE, not only when the first turn's session
+        // event arrives. The ready banner is emitted at connect, before the
+        // panel has told us which model this tab remembers — so a fresh
+        // conversation was greeted with the backend's configured default and
+        // stayed wrong until the user re-picked the model by hand, which is
+        // exactly what re-picking was fixing. This is that same correction,
+        // fired at the moment the selection actually arrives.
+        const advertised = advertisedBannerModel.get(tabId);
+        const nowModel = nextModel ?? applied?.model;
+        if (advertised && typeof nowModel === "string" && nowModel && nowModel !== advertised) {
+          const corrected = bannerCorrection({
+            backend: backendForTab(tabId),
+            advertisedLabel: advertised,
+            resolvedModel: nowModel,
+            customBaseUrl,
+          });
+          if (corrected) {
+            advertisedBannerModel.set(tabId, nowModel);
+            bridge.push({ type: "say", text: corrected }, tabId);
+          }
+        }
       })().catch((err) => {
         const message = `${err?.message ?? err}`;
         // Legacy contract: old clients only understand the say. A rid-stamped

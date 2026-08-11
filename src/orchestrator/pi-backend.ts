@@ -386,6 +386,9 @@ export class PiBackend implements AgentBackend {
    *  `--session` on every turn after it is known, and is REPORTED to PanelAgent
    *  for cross-restart resume. Null until the first header of a fresh session. */
   private piSessionId: string | null = null;
+  /** Set when a resume failed because pi no longer holds that session; the turn
+   *  loop then re-runs the SAME turn once, fresh. */
+  private retryTurnFresh = false;
   private needsSystemPreamble = false;
 
   constructor(deps: PiBackendDeps = {}) {
@@ -450,6 +453,14 @@ export class PiBackend implements AgentBackend {
     let turnSeq = 0;
     for await (const turn of opts.channel) {
       yield* stampTurn(this.runTurn(turn, cwd, opts.onActivity), ++turnSeq);
+      // A stranded-session attempt emits NOTHING terminal, so this retry is what
+      // satisfies "exactly one result per turn" — and it runs at most once,
+      // because the flag is cleared before it starts and the fresh attempt has
+      // no session id left to strand.
+      if (this.retryTurnFresh) {
+        this.retryTurnFresh = false;
+        yield* stampTurn(this.runTurn(turn, cwd, opts.onActivity), ++turnSeq);
+      }
     }
   }
 
@@ -740,6 +751,25 @@ export class PiBackend implements AgentBackend {
         push({ type: "result", ok: false, subtype: "timeout" });
       } else if (spawnErr || code !== 0) {
         const stderrTail = stripAnsi(errOut).trim().split(/\r?\n/).slice(-3).join(" ").trim();
+        // A resume against a session pi no longer has ("No session found
+        // matching '…'"). Its session store is pi's own and outlives nothing in
+        // particular — an orchestrator restart, a pi upgrade or a pruned history
+        // all strand the id we remembered — and the user's whole turn was being
+        // thrown away over it. The panel replays the transcript as context, so a
+        // fresh session loses nothing they can see.
+        //
+        // Nothing is pushed here on purpose: exactly one terminal result per
+        // turn is a contract PanelAgent's gate depends on, and the retry the
+        // caller runs is what produces it.
+        if (!spawnErr && this.piSessionId && /no session found/i.test(stderrTail + finalText)) {
+          logger.warn(
+            `[pi-backend] pi has no session ${this.piSessionId} — retrying this turn as a fresh session`,
+          );
+          this.piSessionId = null;
+          this.retryTurnFresh = true;
+          finish();
+          return;
+        }
         const authish = looksLikeAuthFailure(stderrTail + finalText);
         // #948 — pi's own text says "please run /login", which in a chat panel
         // reads as "type this here" and sends the user somewhere it cannot work.
