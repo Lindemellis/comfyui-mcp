@@ -511,7 +511,15 @@ export class PiBackend implements AgentBackend {
       ...(resuming ? ["--session", this.piSessionId as string] : []),
       "--mode",
       "json",
-      ...(this.provider ? ["--provider", this.provider] : []),
+      // A `provider/model` id already NAMES its provider, and pi resolves the
+      // model INSIDE whatever `--provider` says. Sending both makes pi look for
+      // e.g. `zai/glm-5v-turbo` under `google`, miss, and fall back to treating
+      // the whole string as a custom model id on the wrong endpoint — which
+      // answers with no assistant text at all. Observed end-to-end: picking
+      // zai/glm-5v-turbo against a configured provider of `google` produced
+      // `Warning: Model "zai/glm-5v-turbo" not found for provider "google".
+      // Using custom model id.` and an empty turn. The prefix wins.
+      ...(this.provider && !(this.model ?? "").includes("/") ? ["--provider", this.provider] : []),
       ...(this.model ? ["--model", this.model] : []),
       ...staged.map((p) => `@${p}`),
     ];
@@ -596,6 +604,13 @@ export class PiBackend implements AgentBackend {
       // needed; the process exit is the turn's terminal signal.
     };
 
+    // Counted so a turn that produces no text can say WHAT it saw instead of
+    // ending silently: "0 events" is a dead CLI, "many events, no text" is a
+    // stream shape this parser does not cover. Without the distinction the two
+    // are indistinguishable from the outside, which is what made an empty pi
+    // reply undiagnosable.
+    let eventCount = 0;
+    const eventKinds = new Set<string>();
     const consumeLines = (chunk: string): void => {
       lineBuf += chunk;
       let nl: number;
@@ -608,6 +623,10 @@ export class PiBackend implements AgentBackend {
           parsed = JSON.parse(line);
         } catch {
           continue; // non-JSON noise (shouldn't happen on stdout in json mode)
+        }
+        eventCount += 1;
+        if (parsed && typeof parsed === "object" && typeof (parsed as { type?: unknown }).type === "string") {
+          eventKinds.add((parsed as { type: string }).type);
         }
         if (parsed && typeof parsed === "object") handleEvent(parsed as Record<string, unknown>);
       }
@@ -735,8 +754,31 @@ export class PiBackend implements AgentBackend {
             : `pi exited with code ${code}.${stderrTail ? ` ${qualifySlashCommands(stderrTail, "pi")}` : ""}`;
         push({ type: "error", message });
         push({ type: "result", ok: false, subtype: "error" });
+      } else if (!finalText) {
+        // pi exited 0 and the parser found no assistant text. Previously this
+        // pushed ONLY the result frame, so the panel showed an empty reply and
+        // the log showed a clean `turn done` — a success indistinguishable from
+        // a working turn. Observed with a vision model that returns an empty
+        // message under a large system prompt. Say what was actually observed.
+        const stderrTail = stripAnsi(errOut).trim().split(/\r?\n/).slice(-3).join(" ").trim();
+        const seen = eventCount
+          ? `pi emitted ${eventCount} event(s) (${[...eventKinds].slice(0, 8).join(", ")}) but none carried assistant text`
+          : "pi produced no output at all";
+        logger.warn(
+          `[pi-backend] empty turn: model=${this.model ?? "(default)"} events=${eventCount} ` +
+            `kinds=[${[...eventKinds].join(",")}] attachments=${staged.length}` +
+            (stderrTail ? ` stderr="${stderrTail}"` : ""),
+        );
+        push({
+          type: "error",
+          message:
+            `The pi turn finished without a reply — ${seen}. ` +
+            `Model: ${this.model ?? "(pi's default)"}; attachments sent: ${staged.length}.` +
+            (stderrTail ? ` pi said: ${qualifySlashCommands(stderrTail, "pi")}` : ""),
+        });
+        push({ type: "result", ok: false, subtype: "error" });
       } else {
-        if (finalText) push({ type: "assistant", text: finalText });
+        push({ type: "assistant", text: finalText });
         push({ type: "result", ok: true, subtype: "end_turn" });
       }
       // Clear the interrupt HERE (turn end), not at turn start — it was consumed

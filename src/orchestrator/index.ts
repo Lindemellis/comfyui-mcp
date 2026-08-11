@@ -3871,11 +3871,25 @@ export async function runPanelOrchestrator(): Promise<void> {
             // whether we armed it — an unowned-and-dropped hint still means the panel is
             // showing prior content, so a greeting atop it would be redundant.
             if (!resumeHint) {
-              // Prefer an ALREADY-resolved model if the SDK init raced ahead of this
-              // greeting (#376) — otherwise the pre-init label. Remember what we
+              // The picker's per-tab override comes FIRST — it is what the next
+              // turn will actually spawn with, and it is the one thing here the
+              // user chose on purpose. Without it the greeting fell through to
+              // the backend's configured default and announced that, so a tab
+              // that had explicitly selected another model was told it was
+              // talking to the default: reported live as "I picked pi + glm-5.2,
+              // started a new conversation, and it still says gemini-2.5-pro".
+              // `resolvedModelByTab` cannot cover that case — it is populated
+              // from a session event, so on the first message of a NEW session
+              // it is either empty or still holds the PREVIOUS session's model.
+              //
+              // Then an ALREADY-resolved model if the SDK init raced ahead of
+              // this greeting (#376), then the pre-init label. Remember what we
               // advertised so the onSession correction re-sends only on a real
               // mismatch.
-              const bannerLabel = resolvedModelByTab.get(panelTab) ?? agentLabel;
+              const bannerLabel =
+                manager.modelOverrideFor(agentKeyFor(panelTab)) ??
+                resolvedModelByTab.get(panelTab) ??
+                agentLabel;
               advertisedBannerModel.set(panelTab, bannerLabel);
               bridge.push(
                 { type: "say", text: readyBannerText(backend, bannerLabel, customBaseUrl) },

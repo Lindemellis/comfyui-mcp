@@ -929,16 +929,25 @@ export class OllamaBackend implements AgentBackend {
                 tool_choice: "auto",
                 stream: true,
                 stream_options: { include_usage: true },
-                max_tokens: maxOutputTokens(),
+                max_tokens: this.maxTokensOverride ?? maxOutputTokens(),
                 // Pin temperature for tool precision — the project's recipe
                 // everywhere else (arena, GGUF validation, the Ollama tags'
                 // Modelfiles all run temp 0). Endpoints with no server-side
                 // default (LM Studio serving a raw GGUF) otherwise sample at
                 // ~0.8, where small models nondeterministically emit an EMPTY
                 // final message after tool results (found live on e2b).
-                temperature: process.env.COMFYUI_MCP_OLLAMA_TEMPERATURE
-                  ? Number(process.env.COMFYUI_MCP_OLLAMA_TEMPERATURE)
-                  : 0,
+                // Omitted entirely once an endpoint has refused our value —
+                // see `adaptToParameterRejection`. Some hosted models accept
+                // exactly one temperature (kimi-k3: "only 1 is allowed for this
+                // model") and answer anything else with a 400, which is not a
+                // reason to give up on the model.
+                ...(this.omitTemperature
+                  ? {}
+                  : {
+                      temperature: process.env.COMFYUI_MCP_OLLAMA_TEMPERATURE
+                        ? Number(process.env.COMFYUI_MCP_OLLAMA_TEMPERATURE)
+                        : 0,
+                    }),
               }),
               signal,
             })
@@ -1191,6 +1200,38 @@ export class OllamaBackend implements AgentBackend {
       // backend except this one.
       standingNotes()
     );
+  }
+
+  /** Set once an endpoint refuses our temperature; the field is then omitted. */
+  private omitTemperature = false;
+  /** Set once an endpoint names its own max_tokens ceiling. */
+  private maxTokensOverride: number | null = null;
+
+  /**
+   * Adapt to a 4xx that names a REQUEST PARAMETER rather than the content.
+   *
+   * Without this the media strip-and-retry below claims the model "rejected
+   * image input" for any 400 at all — observed live against kimi-k3, whose
+   * actual complaint was `invalid temperature: only 1 is allowed for this
+   * model`. That is two failures in one: a model that could have worked is
+   * declared unusable, and the user is told their picture was refused when it
+   * was never looked at.
+   *
+   * Returns true when something was changed and the request is worth retrying.
+   */
+  private adaptToParameterRejection(message: string): string | null {
+    if (/temperature/i.test(message) && !this.omitTemperature) {
+      this.omitTemperature = true;
+      return "temperature";
+    }
+    const capped = message.match(/max_tokens[^0-9]{0,40}?(\d{3,6})/i);
+    if (/max_tokens/i.test(message) && this.maxTokensOverride === null) {
+      // Believe a ceiling the endpoint states; otherwise halve and let a second
+      // rejection halve again rather than guessing a number it never gave.
+      this.maxTokensOverride = capped ? Number(capped[1]) : Math.floor(maxOutputTokens() / 2);
+      return `max_tokens=${this.maxTokensOverride}`;
+    }
+    return null;
   }
 
   /**
@@ -1596,6 +1637,22 @@ export class OllamaBackend implements AgentBackend {
           // A NEW file is always judged on its own: an earlier clip landing is
           // not evidence about a different one (codec, length).
           const unprovenMedia = (turnSentImages || turnSentAudio) && !turnMediaAccepted;
+
+          // A parameter complaint is checked FIRST: it is a precise, attributable
+          // cause, whereas the media strip below is a guess made when the
+          // endpoint told us nothing. Getting this order wrong blames the user's
+          // attachment for a sampling setting they never chose.
+          if (!abort.signal.aborted && requestWasRejected) {
+            const adapted = this.adaptToParameterRejection(msgOf(err));
+            if (adapted) {
+              logger.warn(
+                `[ollama-backend] endpoint refused a request parameter (${adapted}) — retrying: ${msgOf(err).slice(0, 160)}`,
+              );
+              round--; // the rejected request didn't count as a tool round
+              continue;
+            }
+          }
+
           if (!abort.signal.aborted && requestWasRejected && !attachmentsStripped && unprovenMedia) {
             attachmentsStripped = true;
             logger.warn(
