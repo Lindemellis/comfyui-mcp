@@ -1193,6 +1193,20 @@ export class OllamaBackend implements AgentBackend {
     );
   }
 
+  /**
+   * Bring `history[0]` back in line with the current standing notes.
+   *
+   * A no-op unless the text actually changed, so a session nobody has
+   * reconfigured keeps a byte-identical system message and stays cacheable.
+   * Does nothing at all before the session's first message, where there is no
+   * history yet — `run()` seeds it.
+   */
+  private refreshSystemPrompt(): void {
+    if (!this.history.length || this.history[0].role !== "system") return;
+    const next = this.systemPromptForSurface();
+    if (this.history[0].content !== next) this.history[0] = { role: "system", content: next };
+  }
+
   async *run(opts: BackendStartOptions): AsyncIterable<AgentEvent> {
     await this.prepare();
     if (opts.model && acceptsModelId(opts.model, this.api)) this.model = opts.model;
@@ -1399,10 +1413,21 @@ export class OllamaBackend implements AgentBackend {
   private async *runTurn(turn: NeutralTurn, opts: BackendStartOptions): AsyncIterable<AgentEvent> {
     const abort = new AbortController();
     this.turnAbort = abort;
+    // The standing operator notes are read from FILES at call time so that
+    // editing one, or flipping its switch, takes effect on the next message.
+    // That promise was empty here: the system message is built once when the
+    // session opens, so an edit could not land until the session was replaced —
+    // and this lane's sessions outlive whole conversations. Re-derive it per
+    // turn and swap it in only when it actually changed, which costs one string
+    // compare and leaves a session whose notes are untouched byte-identical.
     // #788 — a live model switch may have changed which tool surface this model
     // should get. Reconcile BEFORE buildModelTools reads the catalog, and here
     // rather than in setModel because nothing is in flight at this point.
     await this.reconcileToolModeForModel();
+    // AFTER the reconcile, never before: the prompt is built from
+    // `toolModeDecision`, so refreshing first would rewrite the system message
+    // to describe the surface of the PREVIOUS turn.
+    this.refreshSystemPrompt();
     const tools = this.buildModelTools();
     // Vision is a per-MODEL property (gemma4 sees images, qwen3 doesn't;
     // DeepSeek's API rejects image parts outright), so ALWAYS attempt delivery:

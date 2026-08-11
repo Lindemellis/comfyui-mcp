@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { skillHintFor } from "./skill-hint.js";
 import { readFile } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { WorkflowJSON } from "../comfyui/types.js";
@@ -842,8 +843,32 @@ async function loadWorkflowApi(filename: string): Promise<{ workflow: WorkflowJS
   return { workflow: raw as WorkflowJSON, warnings: [] };
 }
 
-/** `get_workflow (action:"analyze")` — the body of the retired workflow-summary tool. */
+/**
+ * `get_workflow (action:"analyze")` — the body of the retired workflow-summary
+ * tool, plus a pointer to the model family's bundled skill.
+ *
+ * The pointer is appended HERE, wrapping every one of the inner function's
+ * several return paths, rather than being threaded through each of them. See
+ * skill-hint.ts for why it rides a tool result instead of the system prompt.
+ */
 async function analyzeWorkflowAction(
+  filename: string,
+  view: "summary" | "overview" | "detail" | "list" | "flat" | "health",
+  section: string | undefined,
+): Promise<TextResult> {
+  const result = await analyzeWorkflowActionInner(filename, view, section);
+  try {
+    const { workflow } = await loadWorkflowApi(filename);
+    const hint = skillHintFor(JSON.stringify(workflow));
+    if (hint) result.content.push({ type: "text", text: hint });
+  } catch {
+    // The analysis already succeeded; failing to add a pointer to it must not
+    // turn a good result into an error.
+  }
+  return result;
+}
+
+async function analyzeWorkflowActionInner(
   filename: string,
   view: "summary" | "overview" | "detail" | "list" | "flat" | "health",
   section: string | undefined,
