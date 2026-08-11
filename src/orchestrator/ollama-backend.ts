@@ -50,7 +50,11 @@ import { retiredToolMessage } from "../tools/vocabulary.js";
 import { PANEL_TOOL_MCP_TIMEOUT_MS } from "./panel-tools.js";
 
 type McpToolInfo = { name: string; description?: string; inputSchema?: unknown };
-type McpCallResult = { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+type McpCallResult = {
+  isError?: boolean;
+  // An MCP tool result may carry image blocks alongside text (data is base64).
+  content?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+};
 
 /** The slice of the MCP SDK Client the backend uses — injectable for tests.
  *  callTool mirrors the SDK's real 3-arg signature (params, resultSchema?,
@@ -186,6 +190,29 @@ type OllamaToolCall = {
  *  pair by tool_call_id (tool_name is an Ollama-ism the strict endpoints
  *  reject). */
 function toOpenAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
+  // Media is expensive per turn (~300 tokens per second of video) and the whole
+  // history rides every request, so only the NEWEST attachment keeps its bytes;
+  // older ones degrade to a note. `history` is untouched — the model can always
+  // re-fetch, which is a normal tool call rather than a lost turn.
+  let newestMedia = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.images?.length || messages[i]?.audios?.length) {
+      newestMedia = i;
+      break;
+    }
+  }
+  messages = messages.map((m, i) => {
+    if (i === newestMedia || !(m.images?.length || m.audios?.length)) return m;
+    const kinds = (m.imageMimes ?? []).map((x) => String(x).split("/")[0]);
+    const label = kinds.includes("video") ? "video" : kinds.includes("audio") ? "audio" : "image";
+    const n = (m.images?.length ?? 0) + (m.audios?.length ?? 0);
+    const { images: _i, audios: _a, imageMimes: _im, audioMimes: _am, ...rest } = m;
+    return {
+      ...rest,
+      content: `${m.content ?? ""}
+[${n} ${label}(s) dropped from context after being viewed — re-fetch if you need to look again]`.trim(),
+    } as ChatMessage;
+  });
   return messages.map((m) => {
     if (m.role === "assistant" && m.tool_calls?.length) {
       return {
@@ -419,6 +446,14 @@ function toolCallAction(args: unknown): string | undefined {
   return typeof action === "string" ? action : undefined;
 }
 
+/** Image/media blocks an MCP tool returned. textOf() keeps only text, so without
+ *  this the pixels a tool already fetched are dropped on the floor. */
+function imagesOf(result: McpCallResult): Array<{ data: string; mimeType: string }> {
+  return (result.content ?? [])
+    .filter((c) => c.type === "image" && typeof c.data === "string")
+    .map((c) => ({ data: c.data as string, mimeType: c.mimeType || "image/png" }));
+}
+
 function textOf(result: McpCallResult): string {
   return (result.content ?? [])
     .filter((c) => c.type === "text")
@@ -500,6 +535,8 @@ export class OllamaBackend implements AgentBackend {
   /** Wire dialect (see OllamaBackendDeps.api). */
   protected api: "ollama" | "openai";
   protected apiKey: string | undefined;
+  /** Media a tool just returned, handed to the model as the next user turn. */
+  protected pendingToolMedia: Array<{ data: string; mimeType: string }> = [];
   /** The tool-mode decision the comfyui child was ACTUALLY spawned with (#788),
    *  kept so the active mode and its REASON are visible rather than inferred.
    *  Never updated speculatively: it must always describe the live surface, so a
@@ -752,6 +789,7 @@ export class OllamaBackend implements AgentBackend {
       if (this.comfyTools.some((t) => t.name === name)) {
         if (!this.comfy) return { text: "comfyui tools are unavailable in this session.", isError: true };
         const res = await this.comfy.callTool({ name, arguments: args });
+        this.pendingToolMedia = imagesOf(res);
         return { text: textOf(res), isError: !!res.isError };
       }
       if (name === "panel_list_tools") {
@@ -810,6 +848,7 @@ export class OllamaBackend implements AgentBackend {
         if (res.isError) {
           logger.warn(`[ollama-backend] panel tool '${wanted}' returned isError: ${textOf(res).slice(0, 300)}`);
         }
+        this.pendingToolMedia = imagesOf(res);
         return { text: textOf(res), isError: !!res.isError };
       }
       // FORGIVING DIRECT DISPATCH — small models routinely call an inner tool
@@ -822,10 +861,12 @@ export class OllamaBackend implements AgentBackend {
         const res = await this.panel.callTool({ name, arguments: args }, undefined, {
           timeout: PANEL_TOOL_MCP_TIMEOUT_MS,
         });
+        this.pendingToolMedia = imagesOf(res);
         return { text: textOf(res), isError: !!res.isError };
       }
       if (this.comfy && this.comfyTools.some((t) => t.name === "call_tool")) {
         const res = await this.comfy.callTool({ name: "call_tool", arguments: { name, args } });
+        this.pendingToolMedia = imagesOf(res);
         return { text: textOf(res), isError: !!res.isError };
       }
       // Same retired-name courtesy as the compact server's call_tool (#659):
@@ -1160,9 +1201,14 @@ export class OllamaBackend implements AgentBackend {
         return null;
       }
       let mime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-      if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime)) mime = "image/png";
+      // Video keeps its real mime: the OpenAI-compatible wire accepts a
+      // data:video/mp4 URL in an image_url part and reasons over the whole clip.
+      // Relabelling it image/png is what made the provider reject the request.
+      if (!mime.startsWith("video/") && !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime)) {
+        mime = "image/png";
+      }
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 12 * 1024 * 1024) {
+      if (buf.length > (mime.startsWith("video/") ? 20 : 12) * 1024 * 1024) {
         logger.warn(`[ollama-backend] image ref too large to inline (${ref.filename}: ${buf.length} bytes)`);
         return null;
       }
@@ -1614,6 +1660,18 @@ export class OllamaBackend implements AgentBackend {
             tool_call_id: tc.id ?? `call_${i}`,
             content: text.slice(0, 16000),
           });
+          // A role:"tool" message cannot carry image parts on the OpenAI wire, so
+          // media a tool returned is handed over as the next user turn instead.
+          if (this.pendingToolMedia.length) {
+            const media = this.pendingToolMedia.slice(0, 4);
+            this.pendingToolMedia = [];
+            this.history.push({
+              role: "user",
+              content: `[${media.length} media item(s) returned by ${name} — look at them and use what you see]`,
+              images: media.map((m) => m.data),
+              imageMimes: media.map((m) => m.mimeType),
+            });
+          }
         }
         const maxDiscovery = Math.max(0, ...discoveryCounts.values());
         if (maxRepeats >= 4 || maxDiscovery >= 8) {

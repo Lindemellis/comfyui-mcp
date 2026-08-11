@@ -206,7 +206,7 @@ export function registerImageManagementTools(server: McpServer): void {
     "get_image",
     "Fetch, browse and inspect ComfyUI images and registered assets. Driven by the `action` parameter:\n" +
       '- action:"get" — Fetch a generated image from ComfyUI by FILENAME and return it as an inline image. Video/audio outputs (e.g. a VHS_VideoCombine .mp4) are saved to save_dir with their original extension instead of being rendered inline. Works with remote ComfyUI instances — does not require COMFYUI_PATH. Use get_history (action:"list") first to obtain the filename.\n' +
-      '- action:"view" — Fetch a registered asset\'s bytes by ASSET ID and return them as an inline image so the agent can see the result. Use this after a render completes (asset_id is included in the completion notification) to inspect, critique, or compare generated images. Only supports image mime types (PNG/JPEG/WebP); audio/video assets must be saved to disk via action:"get".\n' +
+      '- action:"view" — Fetch a registered asset\'s bytes by ASSET ID and return them as an inline image so the agent can see the result. Use this after a render completes (asset_id is included in the completion notification) to inspect, critique, or compare generated images. Supports image mime types (PNG/JPEG/WebP). VIDEO (mp4/webm/mov) is also returned INLINE by action:"get" — you can watch the whole clip, not just a frame. Audio must be saved to disk.\n' +
       '- action:"list_outputs" — List recently generated image AND video files from ComfyUI\'s output/ directory, newest-first, with each file\'s kind (\'image\' | \'video\'), subfolder, size, and modification time. Covers stills (.png/.jpg/.jpeg/.bmp) and video/animation outputs (.mp4/.webm/.mov/.mkv/.m4v/.avi/.gif/.webp). LOCAL ComfyUI (COMFYUI_PATH set): a RECURSIVE filesystem scan of output/ — includes subfolders like video/ that VHS/SaveVideo write to, and reports size + modification time. REMOTE ComfyUI: derives the list from /history over HTTP instead (size/modified are unavailable and omitted). It does NOT return the media bytes themselves — fetch those with action:"get". USE THIS TO CONFIRM A VIDEO RENDER (e.g. VHS_VideoCombine / LTX / WAN output) when get_history (action:"list") shows the prompt done but lists no output: VHS-style video nodes write the file but often do NOT register in ComfyUI\'s /history, so the local filesystem scan is the reliable way to verify the .mp4 exists — then chain it with upload_image (action:"stage"). THAT GUARANTEE IS LOCAL-ONLY AND INVERTS ON A REMOTE TARGET: with no disk to scan, this falls back to the very /history that omits those videos, so a REMOTE listing can neither confirm nor deny a VHS video render, and absence from it is NOT evidence the file is missing. Check a specific filename with action:"get" or upload_image (action:"stage") instead — both read /view, straight from the output directory. Every remote result says so in its own text. Read-only.\n' +
       '- action:"convert" — Re-encode a generated image to PNG, JPEG, or WebP and return it inline as an image content block. Source can be a registered asset_id or a path under the local ComfyUI output directory. Optionally writes the converted image back under the output directory and reports source/output size plus bytes saved.\n' +
       '- action:"analyze_color" — Measure the color of a rendered image (not by eye): returns black/white points, contrast (luma std), saturation, per-channel means + cast, and clipping — plus heuristic flags (washedOut, lowContrast, liftedBlacks, dimHighlights, lowSaturation, colorCast) and a one-line verdict. Source = asset_id, a ComfyUI output ref (filename/subfolder/type), or an image path. Pass reference_path to shot-match against a known-good frame (target−reference deltas). Set histogram:true to also get an overlaid R/G/B/luma histogram PNG. Use this to diagnose \'washed out\' objectively and decide a color fix; for a video, extract a frame to PNG first.\n' +
@@ -418,6 +418,23 @@ export function registerImageManagementTools(server: McpServer): void {
                 ` Do NOT re-run the render — the output already exists on the server.`;
             }
 
+                    // Video rides inline as well: the agent lane accepts a data:video/*
+            // URL and reasons over the whole clip, not one frame. Capped because
+            // base64 is 4/3 of the bytes and the history is resent every turn.
+            const VIDEO_INLINE_CAP = 20 * 1024 * 1024;
+            if (mimeType.toLowerCase().startsWith("video/") && base64.length <= VIDEO_INLINE_CAP * 1.34) {
+              return {
+                content: [
+                  {
+                    type: "text" as const,
+                    text:
+                      (saveError ? `${saveError} ` : `Saved to: ${savePath}. `) +
+                      `The full video (${mimeType}) is returned inline below — watch it, do not assume a single frame.`,
+                  },
+                  { type: "image" as const, data: base64, mimeType },
+                ],
+              };
+            }
             // Only images render inline; video/audio are save-to-disk only (#663).
             if (!mimeType.toLowerCase().startsWith("image/")) {
               // Nothing can be handed back inline for media, so an unsaved fetch really did
