@@ -99,6 +99,23 @@ const FAMILIES: readonly Family[] = [
 const BOORU_ONLY = ["illustrious", "noobai", "pony", "animagine", "waifu"];
 
 /**
+ * LoRAs whose prompt format overrides the base model's.
+ *
+ * A LoRA can impose a prompt shape that CONTRADICTS its checkpoint's skill —
+ * the Krea 2 CharacterSheet pair is trained on a rigid bracketed template while
+ * krea2-txt2img says to write natural prose. Following the base model's skill
+ * there produces a fluent prompt that simply does not trigger the LoRA. So this
+ * is checked IN ADDITION to the family, and its note says which one wins.
+ */
+const LORA_SKILLS: ReadonlyArray<{ markers: readonly string[]; skill: string; label: string }> = [
+  {
+    markers: ["krea2_charactersheet", "krea2_4panel", "charactersheet_full", "4panel_hia"],
+    skill: "krea2-charactersheet",
+    label: "Krea 2 CharacterSheet LoRA",
+  },
+];
+
+/**
  * A note pointing at the skill for whatever family this workflow runs, or "" when
  * nothing is recognisable.
  *
@@ -113,9 +130,21 @@ export function skillHintFor(haystack: string): string {
   // letting the general list win means confidently naming the wrong family.
   const booruOnly = BOORU_ONLY.some((m) => matches(hay, m));
   const hit = booruOnly ? undefined : FAMILIES.find((f) => f.markers.some((m) => matches(hay, m)));
-  if (!hit && !booruOnly) return "";
+  const lora = LORA_SKILLS.find((l) => l.markers.some((m) => hay.includes(m)));
+  if (!hit && !booruOnly && !lora) return "";
 
   const lines = ["", "---", "**Before writing any prompt for this graph:**"];
+  if (lora) {
+    // FIRST, and stated as overriding: the base model's skill is still worth
+    // reading for settings, but on prompt SHAPE the LoRA wins, and a reader who
+    // meets the family note first will have already decided how to write.
+    lines.push(
+      `This graph loads a **${lora.label}**, which takes a FIXED prompt format — not the free ` +
+        `prose its base model's skill describes. Read this one, and let it win on prompt shape:`,
+      "",
+      `    list_packs {"action": "skill_read", "name": "${lora.skill}"}`,
+    );
+  }
   if (hit) {
     lines.push(
       `This looks like a **${hit.label}** graph. Its prompt format is not something to write from ` +
