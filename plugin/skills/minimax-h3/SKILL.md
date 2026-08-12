@@ -42,6 +42,37 @@ notation from the format below.
 - H3 workflows commonly emit a silent `X.mp4` **and** a muxed `X-audio.mp4` for one
   generation. The one with sound is the deliverable.
 
+## Output rules (both modes)
+
+- **Write the rewrite sections in English, but keep dialogue, lyrics and visible
+  on-screen text in their ORIGINAL language.** Translating a line the model is
+  meant to render as sound or as text on screen changes what it produces.
+- Describe each shot by composition, subjects, environment, actions, camera, sound,
+  and the exact point where referenced content appears.
+- No plot summaries. A summary of the story is not a description of the video.
+- No unresolved reference labels: every `<Subject N>` / `<Picture N>` / `<Video N>` /
+  `<Audio N>` you use must be defined in `subject_definitions`.
+- Timing must add up to the requested duration.
+
+## Where this came from, and how to re-check it
+
+Both guides below are inlined VERBATIM from MiniMax's own docs, because
+`skill_read` serves only this file — a `references/` directory would never be
+read. Inlining is what makes them able to go stale, so the sources are recorded
+here:
+
+| Section | Official source |
+|---|---|
+| base modes | `docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md` — <https://huggingface.co/MiniMaxAI/MiniMax-H3> |
+| Ref2VA | `docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md` — same repo |
+
+MiniMax also ships its own installable skill,
+<https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing>.
+It is a thin router whose `references/base-en.txt` and `references/ref-en.txt`
+are byte-for-byte the two documents above; the output rules in the section
+before this one are its only additional content. Checked 2026-08-11: both
+inlined guides matched the official text exactly.
+
 ---
 
 # Format reference — base modes (T2VA / I2VA / FL2VA / L2VA)
