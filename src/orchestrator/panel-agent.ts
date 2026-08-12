@@ -2850,7 +2850,7 @@ export class PanelAgentManager {
    *  means this process starts fresh but an orchestrator restart could resume
    *  the cleared conversation, which the caller must disclose rather than
    *  report a clean New chat (codex confirming-gate P1: false-success). */
-  reset(tabId: string): { durableCleared: boolean } {
+  reset(tabId: string, opts: { keepModelOverride?: boolean } = {}): { durableCleared: boolean } {
     // Unbind through the SHARED teardown seam (#468) — it is what guarantees a
     // run completion parked in held mail is handed back rather than discarded.
     const agent = this.unbindAgent(tabId, { dropHeldMail: true, reason: "reset" });
@@ -2864,8 +2864,21 @@ export class PanelAgentManager {
     this.pendingMcpRestart.delete(tabId);
     // Drop this key's picker override so a provider switch (which reset()s the old
     // key) can't carry the old provider's model/effort into the new backend's spawn.
-    this.modelByKey.delete(tabId);
-    this.effortByKey.delete(tabId);
+    //
+    // NOT on a New Chat, though. The key is already composite (`tabId::backend`),
+    // which is what actually prevents the cross-provider bleed — this delete only
+    // adds anything for the switch path, while on a New Chat it discards the
+    // model the user is looking at in the picker and silently spawns the
+    // backend's default instead. Observed: picking pi + a Qwen model, starting a
+    // new chat, and getting `init model=google/gemini-2.5-pro` — a different
+    // provider's model, billed to a different account, with the picker still
+    // showing the choice that had just been thrown away. The field comment above
+    // already promises "a same-provider reconnect reuses the same key, so the
+    // user's pick persists"; this makes New Chat honour that too.
+    if (!opts.keepModelOverride) {
+      this.modelByKey.delete(tabId);
+      this.effortByKey.delete(tabId);
+    }
     if (agent) {
       logger.info(`[panel-orchestrator] tab ${tabId.slice(0, 8)} reset — new session next message`);
       void agent.stop();

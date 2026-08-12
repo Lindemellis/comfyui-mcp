@@ -4747,7 +4747,12 @@ export async function runPanelOrchestrator(): Promise<void> {
       const key = agentKeyFor(tabId);
       // reset() is synchronous (map cleared now), so no concurrent send() can
       // spawn an agent before we report the cleared session.
-      const { durableCleared } = manager.reset(key);
+      //
+      // A New Chat clears the CONVERSATION, not the user's provider/model
+      // choice — the picker still shows it, so spawning something else would
+      // make the UI lie about which model (and which account) the next turn
+      // runs on.
+      const { durableCleared } = manager.reset(key, { keepModelOverride: true });
       // The replaced conversation's issue-time stamp and turn pin die with it.
       turnOrigins.forgetConversation(key);
       // #468 — the conversation that queued the outstanding renders is gone.
